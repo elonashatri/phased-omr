@@ -59,3 +59,22 @@ Counts are staves whose image exists on disk; some renders failed, so the render
 - Both seeds started from one shared frozen base.
 - Base stages saw about 240k samples with no augmentation, against 7.5M with augmentation for Zeus.
 - Only OmniOMR test was reported.
+
+## Metrics
+
+Every reported model gets both, from its selected checkpoint:
+
+| Metric | Tool | Test sets |
+| --- | --- | --- |
+| SER on LMX | `hannoree train` / `slurm/evaluate.sh` | the whole test suite |
+| OMR-NED | musibench (`slurm/benchmark.sh`), musicdiff 6.0 | OmniOMR staves |
+
+- `slurm/train.sh` runs musibench when the training is complete. For any other checkpoint, submit `slurm/benchmark.sh`.
+- All compared models are scored by the same musibench commit and musicdiff version: the version changes the values.
+- musibench scores 260 OmniOMR test staves, the SER test set has 257 (it leaves out 3). musibench's own SER skips the
+  same number, and reproduces ours: 15.57 for HanNoReE v1.0.0, whose OMR-NED is 27.68.
+- Only `splits.json`. Of the 20 test pages of `splits.book-consistent.json`, 14 are in our training split and 3 in
+  validation.
+- LMX has no lyrics here, so no model predicts them and OMR-NED charges all of them. It affects all LMX models alike,
+  but not a comparison with a system that reads lyrics.
+- Checkpoints are selected on validation SER, never on OMR-NED of the test split.

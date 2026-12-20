@@ -27,7 +27,7 @@
 #SBATCH --time=48:00:00
 #SBATCH --constraint=gpuram40G|gpuram48G
 # Nodes where CUDA fails to initialize or that were unreliable in earlier runs
-#SBATCH --exclude=dll-8gpu1,tdll-8gpu1,tdll-3gpu4,tdll-3gpu1
+#SBATCH --exclude=tdll-8gpu1,tdll-3gpu4,tdll-3gpu1,dll-3gpu1
 
 set -euo pipefail
 source /lnet/work/home-students-external/shatri/phased-omr/slurm/env.sh
@@ -69,3 +69,7 @@ hannoree train \
     --device cuda \
     "${INIT_ARGS[@]}" \
     "$@"
+set +o xtrace
+
+# Reached only when the training is complete: score the selected checkpoint with musibench (OMR-NED, SER)
+NAME="$NAME" MODEL="$OUTPUT_DIR/best.pt" bash "$REPO/slurm/benchmark.sh"

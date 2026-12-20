@@ -15,7 +15,7 @@
 #SBATCH --time=04:00:00
 #SBATCH --constraint=gpuram24G|gpuram40G|gpuram48G
 # Nodes where CUDA fails to initialize or that were unreliable in earlier runs
-#SBATCH --exclude=dll-8gpu1,tdll-8gpu1,tdll-3gpu4,tdll-3gpu1
+#SBATCH --exclude=tdll-8gpu1,tdll-3gpu4,tdll-3gpu1,dll-3gpu1
 
 set -euo pipefail
 source /lnet/work/home-students-external/shatri/phased-omr/slurm/env.sh
