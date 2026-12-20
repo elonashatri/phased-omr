@@ -34,9 +34,15 @@ from .evaluate import (
     to_device,
 )
 from .inference import load_checkpoint
-from .model import HanNoReEModel
+from .model import DEFAULT_BACKBONE_MODELS, HanNoReEModel
 
-MODEL_NAME = "HanNoReE (MuSViT + Zeus decoder)"
+BACKBONE_TITLES = {"musvit": "MuSViT", "cradio": "C-RADIO"}
+
+
+def model_name(args: argparse.Namespace) -> str:
+    """The name of the trained model, for the results."""
+    decoder = "Zeus" if args.decoder == "zeus" else f"{args.decoder_layers}-layer transformer"
+    return f"HanNoReE ({BACKBONE_TITLES[args.backbone]} + {decoder} decoder)"
 
 
 def set_seed(seed: int = 42):
@@ -130,6 +136,11 @@ def model_config(vocab: TokenVocabulary, args: argparse.Namespace) -> dict:
             "pad_idx": vocab.pad_idx,
             "max_length": args.max_gen_length,
             "dropout": args.dropout,
+            "backbone": args.backbone,
+            "decoder": args.decoder,
+            "decoder_layers": args.decoder_layers,
+            "decoder_heads": args.decoder_heads,
+            "decoder_dropout": args.decoder_dropout,
             "musvit_model": args.musvit_model,
             "stave_height": args.stave_height,
             # The widest stave band, over which the position embeddings are stretched with 'interpolate'
@@ -169,22 +180,26 @@ def save_checkpoint(
     history: list[dict],
     train_time_sec: float,
     config: dict,
+    resumable: bool = True,
 ):
-    """Saves everything needed to evaluate the model or to resume its training exactly."""
-    torch.save(
-        {
-            "model": model.state_dict(),
-            "optimizer": optimizer.state_dict(),
-            "vocab": vocab.to_dict(),
-            "config": config,
-            "epoch": epoch,
-            "best": best,
-            "history": history,
-            "train_time_sec": train_time_sec,
-            "rng": get_rng_state(),
-        },
-        path,
-    )
+    """
+    Saves everything needed to evaluate the model or to resume its training exactly. With resumable=False, the
+    optimizer and RNG state are left out: the checkpoint still evaluates, transcribes and serves as --init-from,
+    but cannot be resumed, and is about a third of the size once the backbone is fine-tuned.
+    """
+    state = {
+        "model": model.state_dict(),
+        "vocab": vocab.to_dict(),
+        "config": config,
+        "epoch": epoch,
+        "best": best,
+        "history": history,
+        "train_time_sec": train_time_sec,
+    }
+    if resumable:
+        state["optimizer"] = optimizer.state_dict()
+        state["rng"] = get_rng_state()
+    torch.save(state, path)
 
 
 def resolve_checkpoint(args: argparse.Namespace) -> Path | None:
@@ -240,11 +255,11 @@ def build_model(
 
     # Builds the ViT without downloading the pre-trained weights, which the checkpoint replaces anyway
     backbone = model.backbone
-    config["model"]["vit_config"] = backbone.vit.config.to_dict()
+    config["model"]["vit_config"] = backbone.rebuild_config()
 
     enc_params, dec_params = n_params(model.encoder), n_params(model.decoder)
     print(
-        f"Parameters: Encoder: {enc_params:,} (MuSViT backbone: {n_params(backbone):,}) | "
+        f"Parameters: Encoder: {enc_params:,} ({BACKBONE_TITLES[args.backbone]} backbone: {n_params(backbone):,}) | "
         f"Decoder: {dec_params:,} | Total: {enc_params + dec_params:,}"
     )
     return model, config
@@ -303,6 +318,8 @@ def train(
     prior_train_time = 0.0
 
     if checkpoint is not None:
+        if "optimizer" not in checkpoint:
+            raise ValueError("This checkpoint was saved with --slim-best and cannot be resumed; resume from latest.pt, or start a new run from it with --init-from.")
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
         start_epoch = checkpoint["epoch"] + 1
@@ -315,7 +332,7 @@ def train(
         # must be there too. A best checkpoint is them; otherwise they are unavailable, and selection starts anew.
         if best is not None and not best_path.is_file():
             if best["epoch"] == checkpoint["epoch"]:
-                save_checkpoint(best_path, model, optimizer, vocab, checkpoint["epoch"], best, history, prior_train_time, config)
+                save_checkpoint(best_path, model, optimizer, vocab, checkpoint["epoch"], best, history, prior_train_time, config, resumable=not args.slim_best)
             else:
                 best = None
         if history and history[-1].get("backbone_lr") and not finetunes_backbone(start_epoch, args):
@@ -338,7 +355,7 @@ def train(
         backbone_lr = None
         finetune = finetunes_backbone(epoch, args)
         if finetune != backbone.trainable:
-            print(f"Epoch {epoch}: {'unfreezing' if finetune else 'freezing'} the MuSViT backbone.")
+            print(f"Epoch {epoch}: {'unfreezing' if finetune else 'freezing'} the backbone.")
         backbone.set_trainable(finetune)
 
         model.train()
@@ -393,7 +410,7 @@ def train(
         improved = record[select_by] is not None and (best is None or record[select_by] < best[select_by])
         if improved:
             best = {k: record[k] for k in ("epoch", "train_loss", "val_loss", "token_acc", "ser")}
-            save_checkpoint(best_path, model, optimizer, vocab, epoch, best, history, train_time, config)
+            save_checkpoint(best_path, model, optimizer, vocab, epoch, best, history, train_time, config, resumable=not args.slim_best)
 
         save_checkpoint(latest_path, model, optimizer, vocab, epoch, best, history, train_time, config)
 
@@ -504,13 +521,20 @@ def define_parser(parser: argparse.ArgumentParser):
     )
 
     musvit = parser.add_argument_group("MuSViT backbone and input")
-    musvit.add_argument("--musvit-model", type=str, default="PRAIG/musvit", help="Hugging Face ID of the ViT backbone, e.g. 'PRAIG/musvit' or 'PRAIG/musvit-light' (loaded as a plain ViTModel; gated, see --hf-token).")
+    musvit.add_argument("--backbone", type=str, default="musvit", choices=list(DEFAULT_BACKBONE_MODELS), help="Kind of backbone: 'musvit' (default) or 'cradio' (C-RADIOv4, loaded with the code of its Hugging Face repository).")
+    musvit.add_argument("--musvit-model", "--backbone-model", dest="musvit_model", type=str, default=None, help="Default: 'PRAIG/musvit' for --backbone musvit, 'nvidia/C-RADIOv4-SO400M' for --backbone cradio. Hugging Face ID of the ViT backbone, e.g. 'PRAIG/musvit' or 'PRAIG/musvit-light' (loaded as a plain ViTModel; gated, see --hf-token).")
     musvit.add_argument("--stave-height", type=int, default=96, help="Height staves are resized to, a multiple of 16 (default: 96).")
     musvit.add_argument("--stave-width", type=stave_width_arg, default=1024, help="Width staves are resized to, a multiple of 16 (default: 1024). 'aspect' keeps each stave's aspect ratio: the width follows the stave height, rounded to a multiple of 16 and capped at --max-stave-width; batches are padded with white and the padding is masked.")
     musvit.add_argument("--max-stave-width", type=int, default=2048, help="Cap of the width of staves with --stave-width aspect; longer staves are squashed. The pre-trained position embeddings are then stretched over this width.")
     musvit.add_argument("--musvit-bf16", action="store_true", help="Run the backbone in bfloat16 autocast (Ampere+ GPUs): much faster and less memory, slightly less precise.")
     musvit.add_argument("--grad-checkpointing", action="store_true", help="Recompute the backbone's activations in the backward pass instead of storing them, to fine-tune with less GPU memory at ~30%% more compute.")
     musvit.add_argument("--hf-token", type=str, default=None, help="Hugging Face token for the gated MuSViT models (default: the HF_TOKEN environment variable).")
+
+    decoder = parser.add_argument_group("decoder")
+    decoder.add_argument("--decoder", type=str, default="zeus", choices=["zeus", "transformer"], help="'zeus' (default): the Zeus LSTM with Bahdanau attention. 'transformer': a pre-norm transformer decoder on the same encoder output.")
+    decoder.add_argument("--decoder-layers", type=int, default=6, help="Layers of the transformer decoder (default: 6).")
+    decoder.add_argument("--decoder-heads", type=int, default=8, help="Attention heads of the transformer decoder; --dim must be divisible by it (default: 8).")
+    decoder.add_argument("--decoder-dropout", type=float, default=0.1, help="Dropout of the transformer decoder (default: 0.1); the Zeus decoder has none.")
 
     finetune = parser.add_argument_group("backbone fine-tuning")
     finetune.add_argument("--finetune-from", type=finetune_from_arg, default=20, metavar="EPOCH", help="Fine-tune all backbone weights from this (1-based) epoch on, frozen before; 1 fine-tunes from the start, 'none' keeps it frozen (default: 20). Applies to resumed runs as well.")
@@ -540,6 +564,7 @@ def define_parser(parser: argparse.ArgumentParser):
     evaluation = parser.add_argument_group("evaluation")
     evaluation.add_argument("--evaluation-from", type=int, default=1, help="Evaluate the validation SER from this epoch on.")
     evaluation.add_argument("--evaluation-each", "--eval-interval", dest="evaluation_each", type=int, default=1, help="Evaluate the validation SER every N epochs (default: 1). It selects the best checkpoint; 0 selects by validation loss instead.")
+    evaluation.add_argument("--slim-best", action="store_true", help="Save best.pt without the optimizer and RNG state: about a third of the size once the backbone is fine-tuned, but it cannot be resumed (latest.pt still can).")
     evaluation.add_argument("--save-epoch-checkpoints", action="store_true", help="Also keep a checkpoint of every epoch the validation SER is evaluated, in <output-dir>/checkpoints.")
 
     # Old settings that some previously trained models used, which HanNoReE does not support
@@ -549,10 +574,14 @@ def define_parser(parser: argparse.ArgumentParser):
 
 
 def validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace):
+    if args.musvit_model is None:
+        args.musvit_model = DEFAULT_BACKBONE_MODELS[args.backbone]
     if args.finetune_from is not None and args.finetune_from < 1:
         parser.error("--finetune-from must be an epoch >= 1, or 'none'.")
     if args.finetune_warmup_epochs < 0:
         parser.error("--finetune-warmup-epochs must be >= 0.")
+    if args.decoder == "transformer" and args.dim % args.decoder_heads != 0:
+        parser.error(f"--dim ({args.dim}) must be divisible by --decoder-heads ({args.decoder_heads}).")
     if not 0.0 <= args.label_smoothing < 1.0:
         parser.error("--label-smoothing must be in [0, 1).")
     for name in ("stave_width", "max_stave_width"):
@@ -657,7 +686,7 @@ def run(args: argparse.Namespace):
 
     # 3. Train and evaluate the selected weights
     print("\n=======================================================")
-    print(f" Training {MODEL_NAME}")
+    print(f" Training {model_name(args)}")
     print("=======================================================")
 
     set_seed(args.seed)
@@ -671,7 +700,7 @@ def run(args: argparse.Namespace):
     enc_params, dec_params = n_params(model.encoder), n_params(model.decoder)
     export_results(
         {
-            "model": MODEL_NAME,
+            "model": model_name(args),
             "settings": describe_settings(args),
             "enc_params": enc_params,
             "dec_params": dec_params,

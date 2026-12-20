@@ -1,0 +1,90 @@
+# Fixed dataset protocol for phased-omr. See docs/dataset-protocol.md for the reasoning.
+# Verify with: python scripts/check_mixes.py
+#
+# All datasets are Jirka Mayer's Zeus-format solo-staff exports. A sample is
+#   <root>/<dataset>/<stem><image suffix>   image
+#   <root>/<dataset>/<stem>.lmx             label
+# and samples.<split>.txt lists the stems of a split.
+
+root: /lnet/troja/work/people/mayer/ijdar/datasets
+
+# One source = one dataset folder + one image variant.
+#   kind: BD born-digital (MuseScore), HW handwritten scan, TS typeset scan, SC Smashcima synthetic
+#   train: staves of the train split whose image exists on disk (the checker verifies this number)
+sources:
+  olimpic-synthetic:   {dataset: olimpic-synthetic, image: .jpg,           kind: BD, train: 22036}
+  dolores:             {dataset: dolores,           image: .jpg,           kind: HW, train: 6294}
+  dolores-rendered:    {dataset: dolores,           image: _rendered.png,  kind: BD, train: 6031}
+  omniomr:             {dataset: omniomr,           image: .jpg,           kind: HW, train: 695}
+  omniomr-rendered:    {dataset: omniomr,           image: _rendered.png,  kind: BD, train: 693}
+  olimpic-smc-c1:      {dataset: olimpic-smc-gboth, image: _copy1.jpg,     kind: SC, train: 21024}
+  dolores-smc-c1:      {dataset: dolores-smc-gboth, image: _copy1.jpg,     kind: SC, train: 6032}
+  dolores-smc-c2:      {dataset: dolores-smc-gboth, image: _copy2.jpg,     kind: SC, train: 6034}
+  omniomr-smc-c1:      {dataset: omniomr-smc-gboth, image: _copy1.jpg,     kind: SC, train: 658}
+  omniomr-smc-c2:      {dataset: omniomr-smc-gboth, image: _copy2.jpg,     kind: SC, train: 662}
+  # Only Zeus pickles exist for this one (no images on disk), so it has no train count
+  # and can only be read through the Zeus pickle loader.
+  olimpic-scanned:     {dataset: olimpic-scanned,   image: null,           kind: TS, pickle_only: true}
+
+# Training mixes. Every entry is the TRAIN split of a source, used once per epoch.
+mixes:
+  # HanNoReE v1.0.0 training set. Not one of Jirka's Zeus experiments.
+  orig3:
+    sources: [olimpic-synthetic, dolores, omniomr]
+    staves: 29025
+  # Jirka's smc-nosmash-withomni (Zeus: 24.7 SER on omniomr test after fine-tuning).
+  nosmash-withomni:
+    sources: [olimpic-synthetic, dolores, dolores-rendered, omniomr, omniomr-rendered]
+    staves: 35749
+  # Jirka's smc-gboth-s1-withomni (Zeus: 26.8). Differs from nosmash-withomni ONLY by the SC sources.
+  gboth-s1-withomni:
+    sources: [olimpic-synthetic, dolores, dolores-rendered, omniomr, omniomr-rendered,
+              olimpic-smc-c1, dolores-smc-c1, dolores-smc-c2, omniomr-smc-c1, omniomr-smc-c2]
+    staves: 70159
+  # Fine-tuning set of every two-stage protocol.
+  omniomr-ft:
+    sources: [omniomr]
+    staves: 695
+
+# Checkpoint selection: always the VALIDATION split of omniomr (218 staves), all of it.
+selection: {source: omniomr, split: validation, staves: 218}
+
+# Final test: always all of these TEST splits, reported separately.
+test_suite:
+  - {source: omniomr,           staves: 257}
+  - {source: omniomr-rendered}
+  - {source: dolores,           staves: 2357}
+  - {source: dolores-rendered}
+  - {source: olimpic-scanned}
+  - {source: olimpic-synthetic, staves: 2256}
+
+# Splits that must never be trained on or used for selection.
+#   test of anything: obvious.
+#   dolores validation, olimpic-scanned validation: the released Zeus AYCE model trained on them,
+#   so a model selected on them cannot be compared with AYCE.
+forbidden_for_training: [test]
+forbidden_for_selection:
+  - {source: dolores,         split: validation}
+  - {source: olimpic-scanned, split: validation}
+
+# Experiment protocols. A result is only comparable with another result of the same protocol.
+protocols:
+  # Compare with HanNoReE (MuSViT + Zeus decoder): one stage, no fine-tuning.
+  single-stage:
+    train: orig3
+    finetune: null
+    budget: 300 epochs (HanNoReE recipe), same augmentation for every model
+  # Compare with Zeus solo26: base, then fine-tune on omniomr.
+  two-stage:
+    train: nosmash-withomni
+    finetune: omniomr-ft
+    budget: 7,507,000 samples seen in the base stage (Jirka's rule; 210 epochs of this mix)
+  # Smashcima effect: identical to two-stage except for the mix.
+  two-stage-smashcima:
+    train: gboth-s1-withomni
+    finetune: omniomr-ft
+    budget: 7,507,000 samples seen in the base stage (108 epochs of this mix)
+
+# At least 3 seeds per reported number. A seed covers the WHOLE pipeline: the base stage is
+# retrained per seed, never shared between seeds.
+min_seeds: 3

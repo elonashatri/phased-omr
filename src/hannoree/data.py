@@ -206,12 +206,21 @@ def load_pickle(pickle_path: Path) -> list[ZeusDatasetSample]:
     return ZeusDataset.load_from_pickle_file(pickle_path).samples
 
 
+def dataset_name(pickle_path: Path) -> str:
+    """
+    The name of the dataset of a split pickle: its folder, and for the pickle of an image variant
+    (`zeus pickle --image-suffix`, e.g. samples_rendered.train.pickle) also the variant: 'dolores-rendered'.
+    """
+    variant = pickle_path.name.split(".")[0].removeprefix("samples").strip("_")
+    return f"{pickle_path.parent.name}-{variant}" if variant else pickle_path.parent.name
+
+
 def load_split(specs: list[str], dataset_dir: str | Path, split: str) -> SplitSamples:
-    """Loads the predefined `split` of each selected dataset. A dataset is named after its folder."""
+    """Loads the predefined `split` of each selected dataset. A dataset is named after its folder (see dataset_name)."""
     loaded: SplitSamples = {}
     for spec in specs:
         pickle_path = resolve_split_pickle(spec, dataset_dir, split)
-        name = pickle_path.parent.name
+        name = dataset_name(pickle_path)
         if name in loaded:
             raise ValueError(f"Dataset '{name}' is selected more than once for the '{split}' split.")
         loaded[name] = load_pickle(pickle_path)
